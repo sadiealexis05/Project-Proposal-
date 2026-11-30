@@ -51,6 +51,7 @@ The implementation uses a default modulus of 3329.
 - Arithmetic-to-Boolean conversion.
 - Preprocessing and masked comparison operations.
 - Vector sharing and reconstruction.
+- Masking order study: benchmarks the masked operations at increasing masking orders to measure correctness and performance (see Section 5).
 
 These functions provide an educational implementation of masking concepts related to the selected research paper.
 
@@ -128,6 +129,73 @@ python -m experiments.lwe_experiment --module --module-trials 20
 
 Results are printed in the terminal and saved to CSV files. These files are generated when the experiment is run.
 
+## 5. Masking Order Study
+
+`src/masking.py` also includes a study of how increasing the masking order affects correctness and performance. A masking order of *d* uses *d* + 1 shares, so a higher order means more shares per value.
+
+The study tests each of the following operations at masking orders 1 through 6:
+
+- Arithmetic share creation and reconstruction.
+- Arithmetic share refreshing.
+- Boolean share creation and reconstruction.
+- Vector sharing and refreshing (256 coefficients).
+- Masked AND and masked OR.
+- Arithmetic-to-Boolean (A2B) conversion.
+- Masked comparison (`precalc` + zero check).
+
+For each operation and order, the study measures:
+
+- **Correctness:** the share of trials where the reconstructed (unmasked) output matches the plain computation. For masked comparison, half of the trials use a matching public value and half use a non-matching one.
+- **Performance:** mean and standard deviation of time per call in milliseconds. Inputs are generated before timing starts, so only the masked operation is measured.
+- **Slowdown:** time relative to order 1.
+- **Scaling:** an estimated exponent *k* in time ≈ shares^*k*, from the first and last orders tested.
+
+### Running the Masking Order Study
+
+From the project root:
+
+```bash
+python -m src.masking
+```
+
+To customize the orders, trial counts, or seed:
+
+```python
+from src.masking import run_order_study
+
+results = run_order_study(
+    orders=range(1, 9),   # masking orders to test (shares = order + 1)
+    trials=500,           # trials for light operations
+    heavy_trials=50,      # trials for A2B and masked comparison
+    seed=1,               # reproducible inputs
+)
+```
+
+`results` is a dictionary mapping each operation name to a list of per-order rows, which can be plotted or saved.
+
+### Example Results
+
+Example run with the default settings (orders 1-6, seed 42). Slowdown is at order 6 compared with order 1:
+
+| Operation                    | Correct (all orders) | Slowdown at order 6 | Scaling (time ~ shares^k) |
+|------------------------------|----------------------|---------------------|---------------------------|
+| Arithmetic share/reconstruct | 100%                 | ~3x                 | ~0.9                      |
+| Boolean share/reconstruct    | 100%                 | ~2x                 | ~0.5                      |
+| Masked OR                    | 100%                 | ~4x                 | ~1.2                      |
+| Masked AND                   | 100%                 | ~6x                 | ~1.4                      |
+| Vector share + refresh (256) | 100%                 | ~7x                 | ~1.6                      |
+| Arithmetic refresh           | 100%                 | ~9x                 | ~1.8                      |
+| Masked comparison            | 100%                 | ~14x                | ~2.1                      |
+| A2B conversion               | 100%                 | ~15x                | ~2.2                      |
+
+Observations:
+
+- Masking order did not change correctness. Each operation is an exact algebraic identity, so every operation was correct at every order tested.
+- Cost grows roughly quadratically with the number of shares for operations built from pairwise masked ANDs (refreshing, A2B, and masked comparison). This is consistent with the number of fresh random values needed, which grows as *n*(*n* − 1)/2 for *n* shares.
+- A2B conversion and masked comparison are the most expensive operations because they chain many masked ANDs.
+
+These timings are Python-level measurements that depend on hardware and Python version, and the fastest operations have large run-to-run variation, so the results should be read as trends rather than exact numbers. They are not comparable to the ARM Cortex-M4 benchmarks in the research paper, and they do not demonstrate side-channel security.
+
 ##  Environment Setup
 ### Requirements
 
@@ -187,6 +255,7 @@ The test suite covers polynomial arithmetic, LWE and Module-LWE operations, mask
 - Basic ciphertext equality comparison.
 - LWE error-vector demonstration.
 - LWE error-distribution experiment.
+- Masking order study (correctness and performance at orders 1-6).
 
 ### Limitations
 
@@ -197,6 +266,8 @@ The test suite covers polynomial arithmetic, LWE and Module-LWE operations, mask
 - The basic ciphertext comparison function is not a secure, constant-time masked comparison algorithm.
 - The project does not provide a complete cryptographic security evaluation.
 - Python's standard `random` module is used for share generation in the current educational implementation; it is not a cryptographically secure random-number generator.
+- The masking order study measures Python execution time and algebraic correctness only. It does not evaluate side-channel resistance, and its timings are not comparable to the microcontroller results in the paper.
+- The study covers masking orders 1-6 by default; results at higher orders were not tested.
 
 The LWE error-vector experiment examines LWE behavior separately. Its results should not be interpreted as proving the security or correctness of the masked comparison implementation.
 
@@ -207,6 +278,8 @@ The selected paper focuses on improving higher-order masked comparison for latti
 Our project explores related mathematical and programming concepts, including polynomial arithmetic, LWE calculations, secret sharing, and masked comparison-related operations.
 
 The LWE error-vector experiment provides an additional investigation of how different error distributions affect LWE decryption behavior and execution measurements.
+
+The masking order study examines how the cost of masked operations grows with the masking order, which relates to the paper's motivation for making higher-order masked comparison faster.
 
 Together, these components provide an educational exploration of lattice-based cryptography and masking techniques. They are not intended to represent a complete reproduction of the original research.
 
