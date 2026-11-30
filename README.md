@@ -129,11 +129,11 @@ python -m experiments.lwe_experiment --module --module-trials 20
 
 Results are printed in the terminal and saved to CSV files. These files are generated when the experiment is run.
 
-## 5. Masking Order Study
+## 5. Masking Order Experiment
 
 `src/masking.py` also includes a study of how increasing the masking order affects correctness and performance. A masking order of *d* uses *d* + 1 shares, so a higher order means more shares per value.
 
-The study tests each of the following operations at masking orders 1 through 6:
+The experiment tests each of the following operations at masking orders 1 through 6:
 
 - Arithmetic share creation and reconstruction.
 - Arithmetic share refreshing.
@@ -143,14 +143,14 @@ The study tests each of the following operations at masking orders 1 through 6:
 - Arithmetic-to-Boolean (A2B) conversion.
 - Masked comparison (`precalc` + zero check).
 
-For each operation and order, the study measures:
+For each operation and order, the experiment measures:
 
 - **Correctness:** the share of trials where the reconstructed (unmasked) output matches the plain computation. For masked comparison, half of the trials use a matching public value and half use a non-matching one.
 - **Performance:** mean and standard deviation of time per call in milliseconds. Inputs are generated before timing starts, so only the masked operation is measured.
 - **Slowdown:** time relative to order 1.
 - **Scaling:** an estimated exponent *k* in time ≈ shares^*k*, from the first and last orders tested.
 
-### Running the Masking Order Study
+### Running the Masking Order Experiment
 
 From the project root:
 
