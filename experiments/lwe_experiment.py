@@ -149,9 +149,11 @@ def median_iqr(values_ns):
 
 def pin_cpu():
     try:
-        os.sched_setaffinity(0, {0})
-    except (AttributeError, OSError):
-        pass  # not supported on this OS
+        sched_setaffinity = getattr(os, "sched_setaffinity", None)
+        if sched_setaffinity is not None:
+            sched_setaffinity(0, {0})
+    except OSError:
+        pass  # not supported or not permitted on this OS
 
 
 # ----------------------------------------------------------------------------
