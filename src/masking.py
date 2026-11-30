@@ -1,4 +1,6 @@
+import math
 import random
+import time
 
 # Masking operations based on the research paper:
 # Revisiting Higher-Order Masked Comparison for
@@ -526,3 +528,319 @@ def reconstruct_signed_vector(shares, modulus=3329):
         result.append(value)
 
     return result
+
+
+# ----------------------------------------
+# Masking Order Experiment
+# Correctness and Performance vs. Masking Order
+# ----------------------------------------
+#
+# A masking order d uses d + 1 shares. This section runs each
+# masked operation at increasing orders and records:
+#   - correctness: how often the unmasked result is right
+#   - performance: mean/std time per call, and slowdown vs.
+#     the lowest order tested
+#
+# Inputs are generated outside the timed region so only the
+# masked operation itself is measured.
+
+Q = 3329
+COMPRESSED_Q = 1024
+
+
+def compress(x, modulus=Q, compressed_modulus=COMPRESSED_Q):
+    """
+    Round x * compressed_modulus / modulus to the nearest
+    integer (ties round up), modulo compressed_modulus.
+    """
+
+    return ((2 * x * compressed_modulus + modulus)
+            // (2 * modulus)) % compressed_modulus
+
+
+def run_benchmark(setup, run, check, trials):
+    """
+    Run one operation repeatedly and collect statistics.
+
+    setup() -> inputs (not timed)
+    run(inputs) -> output (timed)
+    check(inputs, output) -> True if the result is correct
+    """
+
+    correct = 0
+    times = []
+
+    for _ in range(trials):
+        inputs = setup()
+
+        start = time.perf_counter()
+        output = run(inputs)
+        times.append(time.perf_counter() - start)
+
+        if check(inputs, output):
+            correct += 1
+
+    mean = sum(times) / len(times)
+    variance = sum((t - mean) ** 2 for t in times) / len(times)
+
+    return {
+        "trials": trials,
+        "correct": correct,
+        "accuracy": correct / trials,
+        "mean_ms": mean * 1000,
+        "std_ms": math.sqrt(variance) * 1000,
+    }
+
+
+# ---- Test cases: each returns (setup, run, check) ----
+
+def case_arithmetic_roundtrip(n):
+    def setup():
+        return random.randrange(Q)
+
+    def run(value):
+        return create_shares(value, n, Q)
+
+    def check(value, shares):
+        return len(shares) == n and reconstruct_secret(shares, Q) == value
+
+    return setup, run, check
+
+
+def case_refresh(n):
+    def setup():
+        value = random.randrange(Q)
+        return value, create_shares(value, n, Q)
+
+    def run(data):
+        return refresh_shares(data[1], Q)
+
+    def check(data, refreshed):
+        return reconstruct_secret(refreshed, Q) == data[0]
+
+    return setup, run, check
+
+
+def case_boolean_roundtrip(n):
+    def setup():
+        return random.getrandbits(12)
+
+    def run(value):
+        return create_boolean_shares(value, n, 12)
+
+    def check(value, shares):
+        return len(shares) == n and reconstruct_boolean(shares) == value
+
+    return setup, run, check
+
+
+def case_vector_roundtrip(n, length=256):
+    def setup():
+        return [random.randrange(Q) for _ in range(length)]
+
+    def run(vector):
+        return refresh_vector_shares(
+            create_vector_shares(vector, n, Q), Q
+        )
+
+    def check(vector, shares):
+        return reconstruct_vector(shares, Q) == vector
+
+    return setup, run, check
+
+
+def case_masked_and(n):
+    def setup():
+        x = random.getrandbits(12)
+        y = random.getrandbits(12)
+        return (x, y,
+                create_boolean_shares(x, n, 12),
+                create_boolean_shares(y, n, 12))
+
+    def run(data):
+        return masked_and(data[2], data[3], 12)
+
+    def check(data, out):
+        return reconstruct_boolean(out) == (data[0] & data[1])
+
+    return setup, run, check
+
+
+def case_masked_or(n):
+    def setup():
+        x = random.getrandbits(12)
+        y = random.getrandbits(12)
+        return (x, y,
+                create_boolean_shares(x, n, 12),
+                create_boolean_shares(y, n, 12))
+
+    def run(data):
+        return masked_or(data[2], data[3], 12)
+
+    def check(data, out):
+        return reconstruct_boolean(out) == (data[0] | data[1])
+
+    return setup, run, check
+
+
+def case_a2b(n):
+    def setup():
+        value = random.getrandbits(12)
+        # A2B works modulo 2**bits, so share modulo 4096.
+        return value, create_shares(value, n, 1 << 12)
+
+    def run(data):
+        return arithmetic_to_boolean(data[1], 12)
+
+    def check(data, out):
+        return reconstruct_boolean(out) == data[0]
+
+    return setup, run, check
+
+
+def case_masked_compare(n):
+    def setup():
+        x = random.randrange(Q)
+        should_match = random.random() < 0.5
+        target = compress(x)
+
+        if should_match:
+            public_value = target
+        else:
+            public_value = (
+                target + random.randrange(1, COMPRESSED_Q)
+            ) % COMPRESSED_Q
+
+        return should_match, create_shares(x, n, Q), public_value
+
+    def run(data):
+        return masked_compare(data[1], data[2], Q, COMPRESSED_Q)
+
+    def check(data, out):
+        return reconstruct_boolean(out) == int(data[0])
+
+    return setup, run, check
+
+
+# (name, factory, is_heavy)
+# Heavy operations run fewer trials because they scale steeply.
+OPERATIONS = [
+    ("arithmetic share/reconstruct", case_arithmetic_roundtrip, False),
+    ("arithmetic refresh",           case_refresh,              False),
+    ("boolean share/reconstruct",    case_boolean_roundtrip,    False),
+    ("vector share+refresh (256)",   case_vector_roundtrip,     False),
+    ("masked AND",                   case_masked_and,           False),
+    ("masked OR",                    case_masked_or,            False),
+    ("A2B conversion",               case_a2b,                  True),
+    ("masked compare",               case_masked_compare,       True),
+]
+
+
+def run_order_experiment(orders=range(1, 7), trials=200,
+                    heavy_trials=20, seed=None, verbose=True):
+    """
+    Test every operation at each masking order.
+
+    orders       - masking orders to test (shares = order + 1)
+    trials       - trials for light operations
+    heavy_trials - trials for A2B and masked compare
+    seed         - optional seed for reproducible inputs
+
+    Returns {operation_name: [row, ...]}, one row per order.
+    """
+
+    if seed is not None:
+        random.seed(seed)
+
+    orders = list(orders)
+    results = {}
+
+    for name, factory, heavy in OPERATIONS:
+        count = heavy_trials if heavy else trials
+        rows = []
+
+        for order in orders:
+            n = order + 1
+            setup, run, check = factory(n)
+            row = run_benchmark(setup, run, check, count)
+            row["order"] = order
+            row["shares"] = n
+            rows.append(row)
+
+        base = rows[0]["mean_ms"]
+        for row in rows:
+            row["slowdown"] = row["mean_ms"] / base if base else float("nan")
+
+        results[name] = rows
+
+        if verbose:
+            print_operation_table(name, rows)
+
+    if verbose:
+        print_summary(results)
+
+    return results
+
+
+def empirical_exponent(rows):
+    """
+    Estimate k in time ~ shares**k from the first and last rows.
+    """
+
+    first, last = rows[0], rows[-1]
+
+    if (len(rows) < 2 or first["mean_ms"] <= 0
+            or last["mean_ms"] <= 0):
+        return float("nan")
+
+    return (math.log(last["mean_ms"] / first["mean_ms"])
+            / math.log(last["shares"] / first["shares"]))
+
+
+def print_operation_table(name, rows):
+    print(f"\n{name}  ({rows[0]['trials']} trials per order)")
+    print("-" * 66)
+    print(f"{'Order':>5} {'Shares':>6} {'Correct':>9} "
+          f"{'Mean ms':>10} {'Std ms':>9} {'Slowdown':>9}")
+
+    for r in rows:
+        print(f"{r['order']:>5} {r['shares']:>6} "
+              f"{r['accuracy'] * 100:>8.1f}% "
+              f"{r['mean_ms']:>10.4f} {r['std_ms']:>9.4f} "
+              f"{r['slowdown']:>8.1f}x")
+
+    print(f"Empirical scaling: time ~ shares^"
+          f"{empirical_exponent(rows):.2f}")
+
+
+def print_summary(results):
+    print("\n" + "=" * 66)
+    print("SUMMARY")
+    print("=" * 66)
+    print(f"{'Operation':<30} {'Min acc.':>9} {'Scaling':>10} "
+          f"{'Slowdown':>10}")
+
+    for name, rows in results.items():
+        min_acc = min(r["accuracy"] for r in rows) * 100
+        print(f"{name:<30} {min_acc:>8.1f}% "
+              f"{'n^' + format(empirical_exponent(rows), '.2f'):>10} "
+              f"{rows[-1]['slowdown']:>9.1f}x")
+
+    last = results["masked AND"][-1]["shares"]
+    print("\nTheoretical randomness (masked AND, fresh values per call):")
+    for order in range(1, last):
+        need = randomness_requirements(order + 1)
+        print(f"  order {order}: {need['masked_and']} values")
+
+    failures = [name for name, rows in results.items()
+                if any(r["correct"] != r["trials"] for r in rows)]
+
+    if failures:
+        print("\nWARNING: incorrect results in: " + ", ".join(failures))
+    else:
+        print("\nAll operations were correct at every order tested.")
+
+
+if __name__ == "__main__":
+    run_order_experiment(orders=range(1, 7), trials=200,
+                    heavy_trials=20, seed=42)
